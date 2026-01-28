@@ -40,6 +40,9 @@ app.post('/webhook', (req, res) => {
     console.log('\n📨 Incoming webhook event:');
     console.log(JSON.stringify(req.body, null, 2));
 
+    // CRITICAL: Send 200 OK immediately to prevent Meta from retrying
+    res.sendStatus(200);
+
     try {
         const entry = req.body.entry?.[0];
         const changes = entry?.changes?.[0];
@@ -86,11 +89,8 @@ app.post('/webhook', (req, res) => {
             console.log('├─ Status:', status.status);
             console.log('└─ Timestamp:', status.timestamp);
         }
-
-        res.sendStatus(200);
     } catch (error) {
         console.error('❌ Error processing webhook:', error.message);
-        res.sendStatus(500);
     }
 });
 
