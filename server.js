@@ -11,6 +11,10 @@ const VERIFY_TOKEN = process.env.VERIFY_TOKEN || 'your_verify_token_here';
 const ACCESS_TOKEN = process.env.ACCESS_TOKEN;
 const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
 
+// Store processed message IDs to prevent duplicates
+const processedMessages = new Set();
+const MESSAGE_CACHE_SIZE = 1000;
+
 // Webhook verification endpoint (GET)
 app.get('/webhook', (req, res) => {
     const mode = req.query['hub.mode'];
@@ -36,12 +40,9 @@ app.get('/webhook', (req, res) => {
 });
 
 // Webhook endpoint to receive messages (POST)
-app.post('/webhook', (req, res) => {
+app.post('/webhook', async (req, res) => {
     console.log('\n📨 Incoming webhook event:');
     console.log(JSON.stringify(req.body, null, 2));
-
-    // CRITICAL: Send 200 OK immediately to prevent Meta from retrying
-    res.sendStatus(200);
 
     try {
         const entry = req.body.entry?.[0];
@@ -51,10 +52,27 @@ app.post('/webhook', (req, res) => {
 
         if (messages && messages.length > 0) {
             const message = messages[0];
-            const from = message.from; // sender's phone number
+            const messageId = message.id;
+
+            // Check if we've already processed this message
+            if (processedMessages.has(messageId)) {
+                console.log(`⏭️ Skipping duplicate message: ${messageId}`);
+                res.sendStatus(200);
+                return;
+            }
+
+            // Add to processed set
+            processedMessages.add(messageId);
+            
+            // Keep cache size manageable
+            if (processedMessages.size > MESSAGE_CACHE_SIZE) {
+                const firstItem = processedMessages.values().next().value;
+                processedMessages.delete(firstItem);
+            }
+
+            const from = message.from;
             const messageBody = message.text?.body;
             const messageType = message.type;
-            const messageId = message.id;
 
             console.log('\n💬 MESSAGE RECEIVED:');
             console.log('├─ From:', from);
@@ -62,37 +80,62 @@ app.post('/webhook', (req, res) => {
             console.log('├─ Message ID:', messageId);
             console.log('└─ Content:', messageBody);
 
-            // Handle different message types
-            if (messageType === 'text') {
-                console.log(`\n📝 Text message from ${from}: "${messageBody}"`);
-                
-                // You can add your custom logic here
-                // For example, auto-reply to certain keywords
-                if (messageBody.toLowerCase().includes('hello')) {
-                    sendWhatsAppMessage(from, 'Hello! Thanks for reaching out.');
-                }
-            } else if (messageType === 'image') {
-                console.log(`\n🖼️ Image message received from ${from}`);
-            } else if (messageType === 'audio') {
-                console.log(`\n🎵 Audio message received from ${from}`);
-            } else {
-                console.log(`\n📎 ${messageType} message received from ${from}`);
-            }
-        }
+            // Send 200 OK BEFORE processing to prevent timeouts
+            res.sendStatus(200);
 
-        // Check for message status updates
-        const statuses = value?.statuses;
-        if (statuses && statuses.length > 0) {
-            const status = statuses[0];
-            console.log('\n📊 MESSAGE STATUS UPDATE:');
-            console.log('├─ Message ID:', status.id);
-            console.log('├─ Status:', status.status);
-            console.log('└─ Timestamp:', status.timestamp);
+            // NOW process the message asynchronously
+            processMessageAsync(message, from, messageType, messageBody, messageId);
+        } else {
+            // Check for message status updates
+            const statuses = value?.statuses;
+            if (statuses && statuses.length > 0) {
+                const status = statuses[0];
+                console.log('\n📊 MESSAGE STATUS UPDATE:');
+                console.log('├─ Message ID:', status.id);
+                console.log('├─ Status:', status.status);
+                console.log('└─ Timestamp:', status.timestamp);
+            }
+            
+            res.sendStatus(200);
         }
     } catch (error) {
         console.error('❌ Error processing webhook:', error.message);
+        console.error('Stack:', error.stack);
+        // Still send 200 to prevent Meta from retrying
+        res.sendStatus(200);
     }
 });
+
+// Separate async function to process messages after sending 200 OK
+async function processMessageAsync(message, from, messageType, messageBody, messageId) {
+    try {
+        // Handle different message types
+        if (messageType === 'text') {
+            console.log(`\n📝 Text message from ${from}: "${messageBody}"`);
+            
+            // Auto-reply logic
+            if (messageBody.toLowerCase().includes('hello')) {
+                await sendWhatsAppMessage(from, 'Hello! Thanks for reaching out.');
+            } else if (messageBody.toLowerCase().includes('help')) {
+                await sendWhatsAppMessage(from, 'How can I help you today?');
+            } else {
+                // Echo back for testing
+                await sendWhatsAppMessage(from, `I received your message: "${messageBody}"`);
+            }
+        } else if (messageType === 'image') {
+            console.log(`\n🖼️ Image message received from ${from}`);
+            await sendWhatsAppMessage(from, 'Thanks for the image!');
+        } else if (messageType === 'audio') {
+            console.log(`\n🎵 Audio message received from ${from}`);
+            await sendWhatsAppMessage(from, 'I received your audio message.');
+        } else {
+            console.log(`\n📎 ${messageType} message received from ${from}`);
+        }
+    } catch (error) {
+        console.error('❌ Error in async message processing:', error.message);
+        console.error('Stack:', error.stack);
+    }
+}
 
 // Function to send WhatsApp message
 async function sendWhatsAppMessage(to, messageText) {
@@ -167,8 +210,10 @@ app.get('/health', (req, res) => {
             port: PORT,
             hasAccessToken: !!ACCESS_TOKEN,
             hasPhoneNumberId: !!PHONE_NUMBER_ID,
-            hasVerifyToken: !!VERIFY_TOKEN
-        }
+            hasVerifyToken: !!VERIFY_TOKEN,
+            phoneNumberId: PHONE_NUMBER_ID // Show actual value for debugging
+        },
+        processedMessagesCount: processedMessages.size
     });
 });
 
@@ -182,8 +227,15 @@ app.listen(PORT, () => {
     console.log('═══════════════════════════════════════');
     console.log('\n📋 Configuration Status:');
     console.log('├─ ACCESS_TOKEN:', ACCESS_TOKEN ? '✅ Set' : '❌ Missing');
-    console.log('├─ PHONE_NUMBER_ID:', PHONE_NUMBER_ID ? '✅ Set' : '❌ Missing');
+    console.log('├─ PHONE_NUMBER_ID:', PHONE_NUMBER_ID ? `✅ ${PHONE_NUMBER_ID}` : '❌ Missing');
     console.log('└─ VERIFY_TOKEN:', VERIFY_TOKEN ? '✅ Set' : '❌ Missing');
+    
+    if (!PHONE_NUMBER_ID || PHONE_NUMBER_ID.length < 10) {
+        console.log('\n⚠️ WARNING: PHONE_NUMBER_ID looks incomplete!');
+        console.log('   Current value:', PHONE_NUMBER_ID);
+        console.log('   It should be a long numeric ID (e.g., 123456789012345)');
+    }
+    
     console.log('\n⏳ Waiting for incoming messages...\n');
 });
 
